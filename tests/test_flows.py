@@ -224,6 +224,37 @@ class GateFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.get("n1")["title"], "新标题")
 
 
+class ConfirmationConsentTest(unittest.IsolatedAsyncioTestCase):
+    async def test_negated_confirmation_does_not_execute(self) -> None:
+        for wording in ("不确定", "不确认", "先不确认", "我没确认", "not confirm", "don't confirm"):
+            orch, store = make_orchestrator()
+            pending = await orch.chat(principal=BOSS, thread_id="t-neg", text="删除笔记 n2")
+            self.assertEqual(pending.status, "awaiting_confirmation", wording)
+            result = await orch.chat(principal=BOSS, thread_id="t-neg", text=wording)
+            self.assertNotEqual(result.status, "ok", wording)
+            self.assertIsNotNone(store.get("n2"), wording)
+
+    async def test_resume_confirm_rechecks_scope(self) -> None:
+        orch, store = make_orchestrator()
+        pending = await orch.chat(principal=BOSS, thread_id="t-resume-perm", text="删除笔记 n2")
+        self.assertEqual(pending.status, "awaiting_confirmation")
+        denied = await orch.chat(principal=STAFF, thread_id="t-resume-perm", text="确认")
+        self.assertEqual(denied.status, "denied")
+        self.assertIn("notes:delete", denied.texts[0])
+        self.assertIsNotNone(store.get("n2"))
+        events = [e["event"] for e in orch.audit_entries(thread_id="t-resume-perm")]
+        self.assertIn("permission_denied", events)
+
+    async def test_confirmation_after_denied_resume_is_still_cancelled(self) -> None:
+        orch, store = make_orchestrator()
+        await orch.chat(principal=BOSS, thread_id="t-resume-perm2", text="删除笔记 n2")
+        await orch.chat(principal=STAFF, thread_id="t-resume-perm2", text="确认")
+        # 越权确认后挂起已被取消：再补一句确认不会补执行
+        again = await orch.chat(principal=BOSS, thread_id="t-resume-perm2", text="确认")
+        self.assertNotEqual(again.status, "ok")
+        self.assertIsNotNone(store.get("n2"))
+
+
 class DecisionRepairAndGuardTest(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_json_triggers_one_correction(self) -> None:
         counter = {"decide": 0}

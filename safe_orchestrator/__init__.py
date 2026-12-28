@@ -17,7 +17,7 @@
     orch = Orchestrator(registry=registry, llm=your_llm)
     result = await orch.chat(principal={"user_id": "u1", "role": "boss", "scopes": ["*"]},
                              thread_id="t1", text="列出笔记")
-    print(result.reply)
+    print(result.texts[0], result.status)
 """
 from __future__ import annotations
 

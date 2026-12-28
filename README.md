@@ -25,7 +25,7 @@ LLM-First 让 Agent 足够灵活，但真实生产里最危险的失败不是「
 - 工具根本没执行，模型却回复「已为您修改成功」。
 
 本模板把在真实生产系统里验证过的 **8 道防线**抽成可复用的骨架，只依赖 `langgraph >= 1.3`，
-自带内存示例域与离线规则规划器，克隆即可跑通全链路演示与 68 项离线测试。
+自带内存示例域与离线规则规划器，克隆即可跑通全链路演示与 71 项离线测试。
 
 ## 架构
 
@@ -58,7 +58,7 @@ flowchart TD
 | 3 | **多维置信度门控** | `contract/confidence.py` | 模型口头自信但语义含糊 / 求方法句 / 写操作把握不足 | 只读 high/medium 放行；**写操作只放行 high**；写 medium → 确认式追问；low → 诚实回复 |
 | 4 | **权限闸门（RBAC）** | `nodes/auth.py` | 越权调用（例如员工执行删除） | 确定性拒绝 + 审计，先于任何执行 |
 | 5 | **执行前核验** | `nodes/verify.py` · `guards/verify.py` | 求方法句当指令、动作/对象/数值被曲解、参数缺失 | `enforce`：转追问并保留 pending，不执行；`shadow`：只记日志；超时/异常/不可解析 → **放行**（fail-open，安全兜底另有权限/HITL/幂等） |
-| 6 | **HITL 确认卡** | `nodes/hitl.py` | 高风险写操作未经人工确认 | `interrupt` 挂起，同一 `thread_id` 用 `Command(resume=...)` 恢复；未知恢复值按「取消」处理 |
+| 6 | **HITL 确认卡** | `nodes/hitl.py` | 高风险写操作未经人工确认 | `interrupt` 挂起，同一 `thread_id` 用 `Command(resume=...)` 恢复；未知恢复值与否定式（「不确定 / 不确认 / not confirm」）按「取消」处理；恢复确认前按当前主体复核权限 |
 | 7 | **幂等 + 撤销快照 + 只增审计** | `nodes/execute.py` · `stores.py` | 重放/双击确认导致二次写入；审计可篡改 | 幂等键命中直接回放；写前快照存 `undo_token` 支持 `/undo`；审计只增、返回深拷贝 |
 | 8 | **确定性回执 + 写断言守卫** | `nodes/reply.py` · `write_guard.py` | 模型编造假成功回执 / 空头承诺 | 写回执不经 LLM 生成；LLM 文本里出现「已为您删除 / 我来帮你改」且无真实写结果 → 替换为诚实话术 |
 
@@ -270,20 +270,21 @@ safe_orchestrator/
 └── demo/
     ├── notes.py          # 示例笔记域（只读 / 写 / HITL / 独立权限 / 可撤销）
     └── offline_llm.py    # 离线规则规划器
-tests/                    # 68 项 unittest：契约、置信度、写守卫、端到端流程
+tests/                    # 71 项 unittest：契约、置信度、写守卫、端到端流程
 ```
 
 ## 测试覆盖
 
 ```bash
 python -m unittest discover -s tests -v
-# Ran 68 tests in ~1.5s — OK
+# Ran 71 tests in ~2s — OK
 ```
 
 - `test_decision_contract.py`：JSON 抠取、未知字段、递归黑名单、枚举/类型归一、`ask` 真缺槽校验、claims 白名单；
 - `test_confidence.py`：读写阈值、歧义封顶、缺槽封顶、分类器一致/冲突/边界/未就绪、`allows_tool` 矩阵；
 - `test_write_guard.py`：完成断言、空头承诺与误报对照；
-- `test_flows.py`：端到端只读/写回执/撤销、HITL 确认与取消、新指令打断待确认、宽松确认措辞、越权拒绝、
+- `test_flows.py`：端到端只读/写回执/撤销、HITL 确认与取消、新指令打断待确认、宽松确认措辞、否定式确认不执行、
+  越权确认被拒与挂起恢复前权限复核、越权拒绝、
   缺槽追问续接、执行前核验拦截求方法句、`shadow` 模式、核验异常 fail-open、分类器信号融合、
   置信度 medium 写转确认、纠错重试、无效决策兜底、黑名单字段拒绝、三类假写回执拦截、幂等重放。
 

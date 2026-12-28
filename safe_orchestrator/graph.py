@@ -68,8 +68,30 @@ def route_after_decide(state: GraphState) -> str:
     return "reply"
 
 
+_ZH_NEGATION_CHARS = "不没未别勿非甭莫非无"
+_ZH_NEGATION_WORDS = ("不要", "不用", "不必", "不能", "不会", "不行", "暂不", "先不", "还没", "没有", "不想")
+_EN_NEGATION_RE = re.compile(
+    r"(?:\b(?:not|no|never|don'?t|doesn'?t|won'?t|can'?t|cannot|without|isn'?t|aren'?t)\s+)$",
+    re.I,
+)
+
+
+def _negated_before(text: str, start: int) -> bool:
+    """命中词前面是否紧跟否定词（「不确认」「不确定」「先不确认」「not confirm」）。"""
+    prefix = text[max(0, start - 8) : start]
+    if not prefix:
+        return False
+    if prefix[-1] in _ZH_NEGATION_CHARS or prefix.endswith(_ZH_NEGATION_WORDS):
+        return True
+    return bool(_EN_NEGATION_RE.search(prefix))
+
+
 def _matches_choice(text: str, words: frozenset[str]) -> bool:
-    """确认卡应答匹配：先精确匹配，再容忍「确认，删吧」这类包含写法（英文按词边界）。"""
+    """确认卡应答匹配：先精确匹配，再容忍「确认，删吧」这类包含写法（英文按词边界）。
+
+    否定式（「不确认」「不确定」「我没确认」「not confirm」）一律不算命中——
+    宁可退回「取消待确认 + 当作新指令」的 fail-safe 路径，也不能把否定当成同意。
+    """
     stripped = str(text or "").strip().lower()
     if not stripped:
         return False
@@ -79,10 +101,15 @@ def _matches_choice(text: str, words: frozenset[str]) -> bool:
         if len(word) < 2:
             continue
         if word.isascii():
-            if re.search(rf"(?<![a-z]){re.escape(word)}(?![a-z])", stripped):
-                return True
-        elif word in stripped:
-            return True
+            for match in re.finditer(rf"(?<![a-z]){re.escape(word)}(?![a-z])", stripped):
+                if not _negated_before(stripped, match.start()):
+                    return True
+        else:
+            start = stripped.find(word)
+            while start != -1:
+                if not _negated_before(stripped, start):
+                    return True
+                start = stripped.find(word, start + 1)
     return False
 
 
@@ -202,6 +229,39 @@ class Orchestrator:
             texts.append(reply)
         return TurnResult(texts=texts, status=str(out.get("status") or ""), state=state_values)
 
+    async def _deny_resume_if_out_of_scope(
+        self, *, principal: dict, thread_id: str, prior_values: dict, conf: dict
+    ) -> TurnResult | None:
+        """确认卡恢复前按**当前主体**复核权限：挂起期间权限被收回就不能再确认执行。"""
+        decision = prior_values.get("decision") if isinstance(prior_values.get("decision"), dict) else {}
+        tool_obj = decision.get("tool") if isinstance(decision.get("tool"), dict) else {}
+        group = str(tool_obj.get("group") or "").strip()
+        tool = self.runtime.registry.get(group) if group else None
+        scopes = set((principal or {}).get("scopes") or [])
+        if tool is None or not tool.scope or tool.scope in scopes or "*" in scopes:
+            return None
+        cancel_out = await self.graph.ainvoke(Command(resume={"choice": "cancel"}), conf)
+        cancelled = self._result_from_output(cancel_out)
+        self.runtime.audit.append(
+            "permission_denied",
+            tool=tool.name,
+            trace_id=str(prior_values.get("trace_id") or ""),
+            thread_id=thread_id,
+            user_id=str((principal or {}).get("user_id") or ""),
+            detail={
+                "required_scope": tool.scope,
+                "scopes": sorted(scopes),
+                "reason": "confirm_without_scope",
+            },
+        )
+        return TurnResult(
+            texts=[
+                f"抱歉，你没有执行「{tool.label}」的权限（缺少权限：{tool.scope}）。本次没有执行任何操作。"
+            ],
+            status="denied",
+            state=cancelled.state,
+        )
+
     async def chat(
         self,
         *,
@@ -233,6 +293,11 @@ class Orchestrator:
                 out = await self.graph.ainvoke(Command(resume={"choice": "cancel"}), conf)
                 return self._result_from_output(out)
             if _matches_choice(stripped, cfg.confirm_words):
+                denied = await self._deny_resume_if_out_of_scope(
+                    principal=principal, thread_id=thread_id, prior_values=prior_values, conf=conf
+                )
+                if denied is not None:
+                    return denied
                 out = await self.graph.ainvoke(Command(resume={"choice": "confirm"}), conf)
                 return self._result_from_output(out)
             # 既不是确认也不是取消：先取消待确认操作，再把这句话当成新的一轮输入
