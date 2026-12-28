@@ -7,7 +7,7 @@ name = "langgraph-safe-orchestrator"
 version = "0.1.0"
 description = "Safety-first LangGraph orchestration template: Decision contract, confidence gating, pre-exec verification, HITL approval, idempotency, undo snapshots and append-only audit."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 keywords = ["langgraph", "agent", "orchestration", "guardrails", "hitl", "llm"]
 classifiers = [
@@ -16,7 +16,7 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 dependencies = [
-    "langgraph>=1.0",
+    "langgraph>=1.3,<2",
 ]
 
 [project.optional-dependencies]

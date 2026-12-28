@@ -1,7 +1,7 @@
 # langgraph-safe-orchestrator
 
 [![tests](https://github.com/sunamamx/langgraph-safe-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/sunamamx/langgraph-safe-orchestrator/actions/workflows/ci.yml)
-![python](https://img.shields.io/badge/python-3.10%2B-blue)
+![python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
 > **English TL;DR** — A safety-first LangGraph orchestration template for LLM tool-calling agents.
@@ -24,7 +24,7 @@ LLM-First 让 Agent 足够灵活，但真实生产里最危险的失败不是「
 - 模型声称「参数齐了」其实缺必填槽；
 - 工具根本没执行，模型却回复「已为您修改成功」。
 
-本模板把在真实生产系统里验证过的 **8 道防线**抽成可复用的骨架，只依赖 `langgraph >= 1.0`，
+本模板把在真实生产系统里验证过的 **8 道防线**抽成可复用的骨架，只依赖 `langgraph >= 1.3`，
 自带内存示例域与离线规则规划器，克隆即可跑通全链路演示与 68 项离线测试。
 
 ## 架构
@@ -64,7 +64,7 @@ flowchart TD
 
 ## 快速开始
 
-要求 Python ≥ 3.10，唯一运行依赖是 `langgraph`：
+要求 Python ≥ 3.11，核心依赖只有 `langgraph >= 1.3`（其余均为标准库）：
 
 ```bash
 pip install -e .

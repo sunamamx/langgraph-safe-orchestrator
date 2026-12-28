@@ -89,9 +89,8 @@ def _matches_choice(text: str, words: frozenset[str]) -> bool:
 def _bind_node(fn, rt: Runtime):
     """把共享运行时 ``rt`` 绑定成单参数异步节点。
 
-    刻意不用 ``functools.partial``：Python 3.11 及以下的 ``inspect.iscoroutinefunction``
-    不识别 partial 包装的异步函数，LangGraph（1.x）会把它当同步函数调度，导致节点里的
-    ``interrupt()`` 拿不到 runnable 上下文（``Called get_config outside of a runnable context``）。
+    用闭包包一层而不是 ``functools.partial``：保证在所有支持版本上都是货真价实的
+    ``async def``（LangGraph 需要按协程函数调度节点，``interrupt()`` 才拿得到上下文）。
     """
 
     async def node(state: GraphState) -> dict:
