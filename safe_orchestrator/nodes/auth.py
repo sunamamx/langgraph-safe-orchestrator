@@ -1,7 +1,7 @@
-"""auth 节点：确定性权限闸门（RBAC scope）。
+"""auth 节点：权限闸门。
 
-模型提案再「合理」也不能越过权限：工具声明的 ``scope`` 不在当前主体的
-scopes 里（且没有 ``*`` 通配）→ 拒绝并落审计。拒绝后清空 pending，避免旧指令被反复重试。
+工具声明的 scope 不在主体 scopes 里（也没有 * 通配）就拒绝并落审计，同时清空 pending，
+避免旧指令被下一轮反复重试。
 """
 from __future__ import annotations
 

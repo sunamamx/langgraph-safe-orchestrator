@@ -1,48 +1,36 @@
 # langgraph-safe-orchestrator
 
 [![tests](https://github.com/sunamamx/langgraph-safe-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/sunamamx/langgraph-safe-orchestrator/actions/workflows/ci.yml)
-![python](https://img.shields.io/badge/python-3.11%2B-blue)
-![license](https://img.shields.io/badge/license-MIT-green)
 
-> **English TL;DR** — A safety-first LangGraph orchestration template for LLM tool-calling agents.
-> "Recognition may be wrong; the gates must not be." It pairs LLM-First decision making with
-> deterministic gates: Decision contract validation, multi-signal confidence gating, RBAC,
-> pre-execution intent-action verification, HITL interrupt/resume approval, idempotency,
-> undo snapshots, append-only audit, deterministic receipts and a fake-write-claim guard.
-> Zero external services required — clone and run `python -m safe_orchestrator.cli --demo --role boss`.
+安全优先的 LangGraph Agent 编排模板：让模型自己选工具、填参数，但每一步都要过确定性闸门。
 
-安全优先的 **LangGraph** Agent 编排模板：把「LLM 自由决策」关进确定性闸门里。
+设计口径：识别可以错，闸门不能错；闸门只认工具事实，不认模型说法。
 
-## 一句话设计原则
-
-> **识别可以错，闸门不能错；闸门只认工具事实，不认模型说法。**
-
-LLM-First 让 Agent 足够灵活，但真实生产里最危险的失败不是「不做」，而是「做错」：
+模型自由决策时，真正危险的不是「不做」而是「做错」，常见的四种：
 
 - 把求方法句当指令执行（用户问「怎么删除 n1」，结果真的删了）；
-- 模型编造参数、跳确认、甚至输出 `skip_hitl: true`；
-- 模型声称「参数齐了」其实缺必填槽；
+- 模型编造参数、跳确认，甚至输出 `skip_hitl: true`;
+- 模型声称「参数齐了」，其实缺必填槽;
 - 工具根本没执行，模型却回复「已为您修改成功」。
 
-本模板把在真实生产系统里验证过的 **8 道防线**抽成可复用的骨架，只依赖 `langgraph >= 1.3`，
-自带内存示例域与离线规则规划器，克隆即可跑通全链路演示与 71 项离线测试。
+这个模板把拦住这四类错误的 8 道防线做成可复用骨架，只依赖 `langgraph >= 1.3`，自带内存示例域和离线规则规划器，克隆下来就能跑通演示与 71 项离线测试。
 
 ## 架构
 
 ```mermaid
 flowchart TD
-    U([用户输入]) --> D["decide 节点<br/>LLM-First Decision JSON<br/>契约校验 + 1 次纠错 + 服务端缺槽重算 + 置信度融合"]
-    D -->|"action=reply / none<br/>或置信度 low"| R["reply<br/>确定性兜底 + 写断言守卫"]
-    D -->|"缺必填槽 / 写操作置信度 medium"| CL["clarify<br/>追问并保留 pending 跨轮续接"]
-    D -->|"action=tool 且置信度达标"| A["auth 权限闸门<br/>scope 不在 scopes → 拒绝"]
+    U([用户输入]) --> D["decide<br/>模型输出 Decision JSON<br/>契约校验 + 纠错 + 缺槽重算 + 置信度门控"]
+    D -->|"reply / none / 置信度 low"| R["reply<br/>确定性兜底 + 写断言守卫"]
+    D -->|"缺必填槽 / 写操作 medium"| CL["clarify<br/>追问并保留 pending"]
+    D -->|"tool 且置信度达标"| A["auth<br/>scope 不在 scopes → 拒绝"]
     A -->|越权| R
-    A -->|放行| RK["risk 按工具声明分级<br/>hitl / snapshot / audit"]
-    RK --> V["verify 执行前核验<br/>原话 vs 待执行动作<br/>fail-open · shadow / enforce"]
+    A -->|放行| RK["risk<br/>按工具声明定 hitl / snapshot / audit"]
+    RK --> V["verify<br/>原话 vs 待执行动作<br/>enforce / shadow"]
     V -->|不一致| CL
     V -->|通过| H{"hitl 需要确认?"}
-    H -->|"是：interrupt 确认卡"| HC["等待用户确认<br/>确认 → resume / 取消 → reply"]
-    HC -->|"确认"| E["execute<br/>幂等键 · 撤销快照 · 只增审计"]
-    HC -->|"取消"| R
+    H -->|"interrupt 确认卡"| HC["等待用户确认"]
+    HC -->|确认| E["execute<br/>幂等键 · 撤销快照 · 只增审计"]
+    HC -->|取消| R
     H -->|否| E
     E --> R
     CL --> END1([END])
@@ -53,23 +41,25 @@ flowchart TD
 
 | # | 防线 | 所在位置 | 拦截的失败模式 | 失败时行为 |
 |---|------|----------|----------------|------------|
-| 1 | **Decision 契约校验 + 纠错** | `contract/decision.py` · `nodes/decide.py` | 非法 JSON、未知字段/参数、超枚举、`skip_hitl` 等越权字段（递归扫描整条拒绝） | 带错误清单让模型纠错 1 次；仍不合法 → 诚实回复，不执行 |
-| 2 | **服务端缺槽重算** | `nodes/decide.py` | 模型说「参数齐了」其实缺必填槽 | 强制转追问，保留 `pending_slots` 供下一轮续接 |
-| 3 | **多维置信度门控** | `contract/confidence.py` | 模型口头自信但语义含糊 / 求方法句 / 写操作把握不足 | 只读 high/medium 放行；**写操作只放行 high**；写 medium → 确认式追问；low → 诚实回复 |
-| 4 | **权限闸门（RBAC）** | `nodes/auth.py` | 越权调用（例如员工执行删除） | 确定性拒绝 + 审计，先于任何执行 |
-| 5 | **执行前核验** | `nodes/verify.py` · `guards/verify.py` | 求方法句当指令、动作/对象/数值被曲解、参数缺失 | `enforce`：转追问并保留 pending，不执行；`shadow`：只记日志；超时/异常/不可解析 → **放行**（fail-open，安全兜底另有权限/HITL/幂等） |
-| 6 | **HITL 确认卡** | `nodes/hitl.py` | 高风险写操作未经人工确认 | `interrupt` 挂起，同一 `thread_id` 用 `Command(resume=...)` 恢复；未知恢复值与否定式（「不确定 / 不确认 / not confirm」）按「取消」处理；恢复确认前按当前主体复核权限 |
-| 7 | **幂等 + 撤销快照 + 只增审计** | `nodes/execute.py` · `stores.py` | 重放/双击确认导致二次写入；审计可篡改 | 幂等键命中直接回放；写前快照存 `undo_token` 支持 `/undo`；审计只增、返回深拷贝 |
-| 8 | **确定性回执 + 写断言守卫** | `nodes/reply.py` · `write_guard.py` | 模型编造假成功回执 / 空头承诺 | 写回执不经 LLM 生成；LLM 文本里出现「已为您删除 / 我来帮你改」且无真实写结果 → 替换为诚实话术 |
+| 1 | Decision 契约校验 + 纠错 | `contract/decision.py` · `nodes/decide.py` | 非法 JSON、未知字段/参数、超枚举、`skip_hitl` 等越权字段（递归扫描整条拒绝） | 带错误清单让模型纠错 1 次；仍不合法 → 诚实回复，不执行 |
+| 2 | 服务端缺槽重算 | `nodes/decide.py` | 模型说「参数齐了」其实缺必填槽 | 强制转追问，保留 `pending_slots` 供下一轮续接 |
+| 3 | 多维置信度门控 | `contract/confidence.py` | 模型口头自信但语义含糊 / 求方法句 / 写操作把握不足 | 只读 high/medium 放行；写操作只放行 high；写 medium → 确认式追问；low → 诚实回复 |
+| 4 | 权限闸门（RBAC） | `nodes/auth.py` | 越权调用（例如员工执行删除） | 确定性拒绝 + 审计，先于任何执行 |
+| 5 | 执行前核验 | `nodes/verify.py` · `guards/verify.py` | 求方法句当指令、动作/对象/数值被曲解、参数缺失 | `enforce`：转追问并保留 pending，不执行；`shadow`：只记日志；超时/异常/不可解析 → 放行 |
+| 6 | HITL 确认卡 | `nodes/hitl.py` | 高风险写操作未经人工确认 | `interrupt` 挂起，同一 `thread_id` 用 `Command(resume=...)` 恢复；未知恢复值与否定式（「不确定 / 不确认 / not confirm」）按取消处理；恢复确认前按当前主体复核权限 |
+| 7 | 幂等 + 撤销快照 + 只增审计 | `nodes/execute.py` · `stores.py` | 重放/双击确认导致二次写入；审计可篡改 | 幂等键命中直接回放；写前快照存 `undo_token` 支持 `/undo`；审计只增、返回深拷贝 |
+| 8 | 确定性回执 + 写断言守卫 | `nodes/reply.py` · `write_guard.py` | 模型编造假成功回执 / 空头承诺 | 写回执不经模型生成；模型文本里出现「已为您删除 / 我来帮你改」且无真实写结果 → 替换为诚实话术 |
+
+核验 fail-open 是有意的：它只是增量防线，权限、确认卡、幂等与审计都还在后面兜底。
 
 ## 快速开始
 
-要求 Python ≥ 3.11，核心依赖只有 `langgraph >= 1.3`（其余均为标准库）：
+要求 Python ≥ 3.11，核心依赖只有 `langgraph >= 1.3`，其余都是标准库：
 
 ```bash
 pip install -e .
 
-# 离线一键演示（无需 API Key，内置示例笔记域 + 规则规划器）
+# 离线演示（无需 API Key，内置示例笔记域 + 规则规划器）
 python -m safe_orchestrator.cli --demo --role boss
 
 # 交互式对话（/undo 撤销写操作，/audit 查看审计，/quit 退出）
@@ -78,7 +68,7 @@ python -m safe_orchestrator.cli --role boss
 # 员工角色：没有 notes:delete 权限，删除会被权限闸门拒绝
 python -m safe_orchestrator.cli --role staff
 
-# 跑测试（标准库 unittest，全离线，约 1 秒）
+# 跑测试（标准库 unittest，全离线，约 2 秒）
 python -m unittest discover -s tests -v
 ```
 
@@ -113,8 +103,7 @@ python -m unittest discover -s tests -v
 助手> ✅ 已创建笔记 n4「读书计划」。
 ```
 
-> 离线规划器在「怎么删除笔记 n1」上**刻意模拟**一个会漏判求方法句的模型（把它选成删除工具），
-> 用来展示执行前核验如何在确认卡之前拦住误操作；真实大模型上这道防线同样生效。
+离线规划器在「怎么删除笔记 n1」上刻意模拟一个漏判求方法句的模型（把它选成删除工具），用来展示执行前核验如何在确认卡之前拦住误操作。真实模型上这道防线同样生效。
 
 ## 接入真实大模型
 
@@ -147,12 +136,11 @@ print(result.texts[0], result.status)
 undo = await orch.undo(principal=principal, thread_id="session-1")
 ```
 
-也可以实现自己的 `LLM` 协议（`async def complete(self, *, system, user, purpose) -> str`），
-`purpose` 为 `"decide"`（输出 Decision JSON）或 `"verify"`（输出核验 JSON）。
+也可以实现自己的 LLM 协议（`async def complete(self, *, system, user, purpose) -> str`），`purpose` 为 `"decide"`（输出 Decision JSON）或 `"verify"`（输出核验 JSON）。
 
 ## 定义你自己的工具
 
-工具的风险元数据全部来自声明（**单一事实源**），模型说什么不算数：
+工具的风险元数据全部来自声明，模型说什么不算数：
 
 ```python
 from safe_orchestrator import Orchestrator, Slot, ToolRegistry, ToolResult, tool_group
@@ -195,8 +183,7 @@ orch = Orchestrator(registry=registry, llm=RuleBasedLLM())
 
 ## Decision 契约
 
-模型每次只输出一个 JSON 对象（`DECISION_SCHEMA` 是其声明式副本，真正执行的是纯 Python 的
-`validate_decision()`）：
+模型每次只输出一个 JSON 对象。`DECISION_SCHEMA` 是它的声明式副本，真正执行校验的是纯 Python 的 `validate_decision()`：
 
 ```json
 {
@@ -212,8 +199,7 @@ orch = Orchestrator(registry=registry, llm=RuleBasedLLM())
 }
 ```
 
-校验分层：未知顶层字段拒绝 → 安全字段黑名单递归拒绝 → 枚举 → 工具白名单 → 参数槽位白名单与类型/枚举归一 →
-`ask.missing` 只能问服务端重算出的真缺槽。
+校验分层：未知顶层字段拒绝 → 安全字段黑名单递归拒绝 → 枚举 → 工具白名单 → 参数槽位白名单与类型/枚举归一 → `ask.missing` 只能问服务端重算出的真缺槽。
 
 ## 配置项（`OrchestratorConfig`）
 
@@ -228,8 +214,7 @@ orch = Orchestrator(registry=registry, llm=RuleBasedLLM())
 | `confirm_words` / `cancel_words` | 中英文确认/取消词表 | 确认卡应答识别 |
 | `undo_hint` | `"输入 /undo 可撤销本次操作。"` | 可撤销写操作回执末尾提示 |
 
-可选的外部意图分类器信号：调用 `orch.chat(..., signals={"cls_label": "list_notes", "cls_conf": 0.93, "cls_margin": 0.4})`
-传入即可参与置信度融合；不传时权重自动归零、不惩罚。
+可选的外部意图分类器信号：`orch.chat(..., signals={"cls_label": "list_notes", "cls_conf": 0.93, "cls_margin": 0.4})` 传入即可参与置信度融合，不传时权重自动归零、不惩罚。
 
 ## 接入生产：可替换组件
 
@@ -259,7 +244,7 @@ safe_orchestrator/
 ├── guards/
 │   └── verify.py         # 执行前核验提示词与输出解析
 ├── nodes/
-│   ├── decide.py         # LLM 决策 + 纠错 + 缺槽重算 + 置信度门控
+│   ├── decide.py         # 模型决策 + 纠错 + 缺槽重算 + 置信度门控
 │   ├── auth.py           # RBAC 权限闸门
 │   ├── risk.py           # 按工具声明分级 hitl / snapshot / audit
 │   ├── verify.py         # 执行前核验（fail-open · shadow/enforce）
@@ -283,19 +268,15 @@ python -m unittest discover -s tests -v
 - `test_decision_contract.py`：JSON 抠取、未知字段、递归黑名单、枚举/类型归一、`ask` 真缺槽校验、claims 白名单；
 - `test_confidence.py`：读写阈值、歧义封顶、缺槽封顶、分类器一致/冲突/边界/未就绪、`allows_tool` 矩阵；
 - `test_write_guard.py`：完成断言、空头承诺与误报对照；
-- `test_flows.py`：端到端只读/写回执/撤销、HITL 确认与取消、新指令打断待确认、宽松确认措辞、否定式确认不执行、
-  越权确认被拒与挂起恢复前权限复核、越权拒绝、
-  缺槽追问续接、执行前核验拦截求方法句、`shadow` 模式、核验异常 fail-open、分类器信号融合、
-  置信度 medium 写转确认、纠错重试、无效决策兜底、黑名单字段拒绝、三类假写回执拦截、幂等重放。
+- `test_flows.py`：端到端只读/写回执/撤销、HITL 确认与取消、新指令打断待确认、宽松确认措辞、否定式确认不执行、越权确认被拒与挂起恢复前权限复核、越权拒绝、缺槽追问续接、执行前核验拦截求方法句、`shadow` 模式、核验异常 fail-open、分类器信号融合、置信度 medium 写转确认、纠错重试、无效决策兜底、黑名单字段拒绝、三类假写回执拦截、幂等重放。
 
-## 设计取舍与边界
+## 边界
 
-- **聚焦单动作决策**：不内置一句话多动作 `plan` 编排（`action` 枚举留了扩展位，可在 `decide` 后接 fan-out 子图）；
-- **确定性回复优先**：写回执与只读结构化结果直接渲染工具文本，不让 LLM 二次润色，物理上杜绝假回执；
-- **核验 fail-open**：执行前核验是增量防线而非安全闸门，真正的安全由权限、HITL、幂等与审计兜底；
-- **写守卫是启发式词表**：只在「像写指令」的武装轮或模型声明 claims 时扫描，刻意放宽以减少误拦；
-- **内置存储是内存实现**：方便离线演示与测试；生产请按同接口替换为 PostgreSQL / Redis；
-- **不包含**多租户数据隔离、向量召回、RAG、流式 UI 等产品层能力——这是一个可嵌入的编排骨架。
+- 只处理单动作决策，不内置一句话多动作的 `plan` 编排（`action` 枚举留了扩展位，可在 `decide` 后接 fan-out 子图）；
+- 写回执与只读结构化结果直接渲染工具文本，不让模型二次润色；
+- 写守卫是启发式词表，只在用户输入像写指令或模型声明 claims 时扫描，刻意放宽以减少误拦；
+- 内置存储与 checkpointer 都是内存实现，生产按上表同接口替换；
+- 不包含多租户数据隔离、向量召回、RAG、流式 UI 等产品层能力，这是一个可嵌入的编排骨架。
 
 ## Roadmap
 

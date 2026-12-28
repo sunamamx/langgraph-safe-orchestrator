@@ -1,7 +1,7 @@
-"""工具注册表：槽位声明、读写/风险元数据、参数类型归一与工具目录导出。
+"""工具注册表：槽位声明、风险元数据、参数归一与工具目录导出。
 
-设计原则：**闸门只认工具事实**。一个工具是否只读、是否需要 HITL、是否有撤销快照、
-需要什么权限，全部来自这里的声明（单一事实源），而不是模型说什么。
+工具是否只读、要不要确认卡、能不能撤销、需要什么权限，全部来自这里的声明，
+模型说什么不算。
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ class Slot:
 
 @dataclass
 class ToolResult:
-    """工具返回值。``undo_token`` 非空且工具声明了 ``undo_fn`` 时，执行成功后会保存撤销快照。"""
+    """工具返回值。undo_token 非空且工具声明了 undo_fn 时，执行成功后保存撤销快照。"""
 
     ok: bool
     message: str = ""
@@ -50,7 +50,7 @@ class ToolResult:
 
 @dataclass
 class Tool:
-    """一个可被 Decision 调用的工具（函数签名只接受槽位关键字参数，返回 ToolResult）。"""
+    """一个可被 Decision 调用的工具：函数只接受槽位关键字参数，返回 ToolResult。"""
 
     name: str
     description: str
@@ -105,12 +105,10 @@ def _is_empty(value: Any) -> bool:
 
 
 def coerce_slot_value(slot: Slot, value: Any) -> tuple[Any, str | None]:
-    """按槽位声明校验并归一化单个值，返回 ``(归一化值, 错误信息)``。
+    """按槽位声明校验并归一化单个值，返回 (归一化值, 错误信息)。
 
-    - 枚举：先精确匹配，再大小写不敏感匹配；
-    - string：接受 str / int / float（拒绝 bool、list、dict）；
-    - integer / number：接受数字或数字字符串（拒绝 bool）；
-    - boolean：接受 bool / 0,1 / 中英文真假词。
+    枚举先精确匹配再忽略大小写；string 接受 str / int / float；integer / number 接受数字
+    或数字字符串；boolean 接受 bool、0/1 与中英文真假词。bool 不当数字用。
     """
     if slot.enum:
         text = str(value).strip()
@@ -168,7 +166,7 @@ def coerce_slot_value(slot: Slot, value: Any) -> tuple[Any, str | None]:
 
 
 class ToolRegistry:
-    """工具集合。名字全局唯一；``catalog()`` 输出给决策模型的工具目录。"""
+    """工具集合。名字全局唯一，catalog() 输出给决策模型的工具目录。"""
 
     def __init__(self, tools: Iterable[Tool] = ()) -> None:
         self._tools: dict[str, Tool] = {}
@@ -218,7 +216,7 @@ def tool_group(
 ) -> Callable[[Callable[..., ToolResult]], Tool]:
     """装饰器：把普通函数声明为 Tool。
 
-    示例::
+    示例：
 
         @tool_group(
             name="create_note",

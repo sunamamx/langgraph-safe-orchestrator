@@ -1,16 +1,10 @@
-"""图装配与对外门面（Orchestrator）。
+"""图装配与对外门面 Orchestrator。
 
-主链路：
+链路：decide → auth → risk → verify → hitl → execute → reply。decide 可以直接转
+clarify / reply，auth 越权与 hitl 取消转 reply，verify 不通过转 clarify。
 
-    START → decide ──(tool)──→ auth ──(放行)──→ risk → verify ──(通过)──→ hitl ──(确认)──→ execute → reply → END
-              │                   │                     │                    │
-              ├─(clarify)──────→ clarify → END         │                    └─(取消)──→ reply → END
-              └─(reply)────────→ reply → END           └─(核验不通过)──→ clarify → END
-    auth ──(越权)──→ reply → END
-
-对外门面 ``Orchestrator`` 负责：线程隔离、确认卡应答（确认/取消/新指令）、每轮状态重置、
-撤销（``/undo``）与审计查询。checkpointer 默认使用内存实现（``InMemorySaver``），
-换成 ``AsyncSqliteSaver`` / ``PostgresSaver`` 只需在构造时传入。
+Orchestrator 负责线程隔离、确认卡应答、每轮瞬态字段重置、撤销与审计查询。
+checkpointer 默认 InMemorySaver，换 AsyncSqliteSaver / PostgresSaver 在构造时传入即可。
 """
 from __future__ import annotations
 
@@ -40,7 +34,7 @@ from .stores import AuditStore, IdempotencyStore, SnapshotStore
 
 
 def _reset_fields() -> dict[str, Any]:
-    """每轮必须重置的瞬态字段（checkpointer 会把上一轮的值带到下一轮）。"""
+    """每轮重置的瞬态字段：checkpointer 会把上一轮的值带过来。"""
     return {
         "decision": {},
         "decision_meta": {},
@@ -77,7 +71,7 @@ _EN_NEGATION_RE = re.compile(
 
 
 def _negated_before(text: str, start: int) -> bool:
-    """命中词前面是否紧跟否定词（「不确认」「不确定」「先不确认」「not confirm」）。"""
+    """命中词前面是否紧跟否定词（「不确认」「先不确认」「not confirm」）。"""
     prefix = text[max(0, start - 8) : start]
     if not prefix:
         return False
@@ -87,10 +81,10 @@ def _negated_before(text: str, start: int) -> bool:
 
 
 def _matches_choice(text: str, words: frozenset[str]) -> bool:
-    """确认卡应答匹配：先精确匹配，再容忍「确认，删吧」这类包含写法（英文按词边界）。
+    """确认卡应答匹配：精确匹配优先，再容忍「确认，删吧」这类包含写法（英文按词边界）。
 
-    否定式（「不确认」「不确定」「我没确认」「not confirm」）一律不算命中——
-    宁可退回「取消待确认 + 当作新指令」的 fail-safe 路径，也不能把否定当成同意。
+    否定式（「不确认」「not confirm」）不算命中：宁可退回「取消挂起 + 当作新指令」，
+    也不能把否定当成同意。
     """
     stripped = str(text or "").strip().lower()
     if not stripped:
@@ -114,10 +108,10 @@ def _matches_choice(text: str, words: frozenset[str]) -> bool:
 
 
 def _bind_node(fn, rt: Runtime):
-    """把共享运行时 ``rt`` 绑定成单参数异步节点。
+    """把共享运行时 rt 绑定成单参数异步节点。
 
-    用闭包包一层而不是 ``functools.partial``：保证在所有支持版本上都是货真价实的
-    ``async def``（LangGraph 需要按协程函数调度节点，``interrupt()`` 才拿得到上下文）。
+    用闭包而不是 functools.partial：LangGraph 按协程函数调度节点，partial 包出来的
+    不是 async def，interrupt() 拿不到上下文。
     """
 
     async def node(state: GraphState) -> dict:
@@ -128,7 +122,7 @@ def _bind_node(fn, rt: Runtime):
 
 
 def build_graph(rt: Runtime, *, checkpointer=None):
-    """装配并编译 LangGraph 状态图。节点通过 ``_bind_node`` 注入共享运行时 ``rt``。"""
+    """装配并编译状态图，节点通过 _bind_node 注入共享运行时。"""
     graph = StateGraph(GraphState)
     graph.add_node("decide", _bind_node(decide_node, rt))
     graph.add_node("auth", _bind_node(auth_node, rt))
@@ -157,12 +151,10 @@ def build_graph(rt: Runtime, *, checkpointer=None):
 class TurnResult:
     """一轮对话（或一次 /undo）的结果。
 
-    Attributes:
-        texts: 需要展示给用户的文本列表（通常一条；「取消待确认 + 新指令」场景会是两条）。
-        status: 终态（ok / denied / ask / medium_write_clarify / verify_blocked /
-            cancelled / low_confidence / tool_error / invalid_decision / awaiting_confirmation ...）。
-        state: 本轮结束时的图状态。
-        pending_confirmation: 若停在确认卡上，为确认卡 payload（否则 None）。
+    texts: 展示给用户的文本，通常一条；「取消挂起 + 新指令」时是两条。
+    status: 终态，如 ok / denied / ask / awaiting_confirmation / verify_blocked / tool_error。
+    state: 本轮结束时的图状态。
+    pending_confirmation: 停在确认卡上时为确认卡 payload，否则 None。
     """
 
     texts: list[str]
@@ -196,7 +188,6 @@ class Orchestrator:
         self.checkpointer = checkpointer or InMemorySaver()
         self.graph = build_graph(self.runtime, checkpointer=self.checkpointer)
 
-    # ------------------------------------------------------------------ 对话
     @staticmethod
     def _thread_config(thread_id: str) -> dict:
         return {"configurable": {"thread_id": thread_id}}
@@ -232,7 +223,7 @@ class Orchestrator:
     async def _deny_resume_if_out_of_scope(
         self, *, principal: dict, thread_id: str, prior_values: dict, conf: dict
     ) -> TurnResult | None:
-        """确认卡恢复前按**当前主体**复核权限：挂起期间权限被收回就不能再确认执行。"""
+        """确认卡恢复前按当前主体复核权限：挂起期间权限被收回，就不能再确认执行。"""
         decision = prior_values.get("decision") if isinstance(prior_values.get("decision"), dict) else {}
         tool_obj = decision.get("tool") if isinstance(decision.get("tool"), dict) else {}
         group = str(tool_obj.get("group") or "").strip()
@@ -272,13 +263,11 @@ class Orchestrator:
     ) -> TurnResult:
         """处理一条用户消息。
 
-        Args:
-            principal: 当前主体 ``{"user_id": ..., "role": ..., "scopes": [...]}``。
-            thread_id: 会话 id（会话隔离 + 确认卡恢复的硬前提）。
-            text: 用户输入。
-            signals: 可选的外部意图分类器信号
-                ``{"cls_label": str, "cls_conf": float, "cls_margin": float}``，
-                参与置信度融合；不传时权重自动归零、不惩罚。
+        principal: 当前主体 {"user_id": ..., "role": ..., "scopes": [...]}。
+        thread_id: 会话 id，会话隔离与确认卡恢复都依赖它。
+        text: 用户输入。
+        signals: 可选的外部意图分类器信号 {"cls_label", "cls_conf", "cls_margin"}，
+            参与置信度融合；不传时权重自动归零、不惩罚。
         """
         conf = self._thread_config(thread_id)
         cfg = self.runtime.config
@@ -300,7 +289,7 @@ class Orchestrator:
                     return denied
                 out = await self.graph.ainvoke(Command(resume={"choice": "confirm"}), conf)
                 return self._result_from_output(out)
-            # 既不是确认也不是取消：先取消待确认操作，再把这句话当成新的一轮输入
+            # 既不是确认也不是取消：先取消挂起的操作，再把这句话当新的一轮输入
             cancel_out = await self.graph.ainvoke(Command(resume={"choice": "cancel"}), conf)
             extra_texts.extend(self._result_from_output(cancel_out).texts)
             refreshed = await self.graph.aget_state(conf)
@@ -323,7 +312,6 @@ class Orchestrator:
         out = await self.graph.ainvoke(input_state, conf)
         return self._result_from_output(out, extra_texts=extra_texts)
 
-    # ------------------------------------------------------------------ 撤销
     async def undo(self, *, principal: dict, thread_id: str) -> TurnResult:
         """撤销该会话最近一次未撤销的写操作（走工具声明的 undo_fn）。"""
         rt = self.runtime
@@ -363,7 +351,6 @@ class Orchestrator:
         rt.audit.append("undo_error", tool=tool.name, detail={"error": result.error}, **base_audit)
         return TurnResult(texts=[f"❌ 撤销失败：{result.error or '未知错误'}"], status="undo_error")
 
-    # ------------------------------------------------------------------ 其他
     def audit_entries(self, *, thread_id: str | None = None, trace_id: str | None = None) -> list[dict]:
         """只增审计日志查询（返回深拷贝）。"""
         return self.runtime.audit.entries(thread_id=thread_id, trace_id=trace_id)

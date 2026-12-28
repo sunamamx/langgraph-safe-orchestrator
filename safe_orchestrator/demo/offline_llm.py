@@ -1,18 +1,11 @@
 """离线规则规划器：不联网、无密钥即可跑通演示与测试。
 
-它实现与真实大模型相同的 ``LLM`` 接口（``decide`` / ``verify`` 两种 purpose）：
+实现与真实模型相同的 LLM 接口。decide 按示例笔记域的简单语法生成 Decision，
+verify 对求方法句判不一致。
 
-- ``decide``：解析节点给的 JSON 输入（user_text + principal + pending + catalog），
-  按示例笔记域的简单语法生成合法的 Decision JSON；
-- ``verify``：模拟短核验器——对「求方法句」判不一致，用来演示执行前核验。
-
-⚠️ 两处**刻意的模拟**（为了在离线演示里复现真实模型会犯的错，让护栏可见）：
-
-1. 「怎么删除笔记 n1」会被规划器选成 ``delete_note`` 工具且 ambiguity=none——
-   模拟一个漏判求方法句的模型；执行前核验会把这类错误拦在确认卡之前；
-2. 追问 / 确认上下文（pending）里的补槽只做单必填槽直填，模拟最小可用的多轮续接。
-
-换成真实模型时把 ``RuleBasedLLM`` 换成 ``OpenAICompatibleLLM`` 即可，编排层完全不变。
+「怎么删除笔记 n1」会被规划成 delete_note 且 ambiguity=none，模拟一个漏判求方法句的
+模型，好让执行前核验在确认卡之前把它拦下来；pending 补槽只做单必填槽直填。这两处是
+刻意的，换成真实模型时把 RuleBasedLLM 换成 OpenAICompatibleLLM，编排层不变。
 """
 from __future__ import annotations
 
@@ -44,7 +37,6 @@ class RuleBasedLLM:
             return {}
         return data if isinstance(data, dict) else {}
 
-    # ------------------------------------------------------------------ decide
     def _decide(self, user: str) -> dict:
         ctx = self._load(user)
         text = str(ctx.get("user_text") or "").strip()
@@ -78,7 +70,7 @@ class RuleBasedLLM:
                 "reason": "直接回答",
             }
 
-        # ---- 1) 显式指令（只覆盖示例笔记域的简单语法） ----
+        # 显式指令，只覆盖示例笔记域的简单语法
         if (
             re.search(r"(列出|所有|全部|看看|查看).*笔记", text)
             and not re.search(r"笔记\s*[A-Za-z0-9_-]+", text)
@@ -144,7 +136,7 @@ class RuleBasedLLM:
                 args["body"] = body_match.group(1).strip().rstrip("。")
             return tool("update_note", args, reason="修改笔记")
 
-        # ---- 2) 追问 / 确认上下文：继续未完成事项或补齐缺失槽位 ----
+        # 追问 / 确认上下文：继续未完成事项或补齐缺失槽位
         if pending is not None:
             group = str(pending.get("group") or "")
             slots = dict(pending.get("slots") or {})
@@ -160,7 +152,7 @@ class RuleBasedLLM:
                 if len(missing) == 1 and text and len(text) <= 40:
                     return tool(group, {**slots, missing[0]: text}, conf=0.95, reason="补充上一轮缺少的参数")
 
-        # ---- 3) 寒暄 / 能力说明 ----
+        # 寒暄 / 能力说明
         if re.search(r"(你好|您好|你是谁|你能做什么|你能干什么|帮助|help)", text, re.I):
             return reply(_HELP_TEXT, ambiguity="identity_or_chat")
 
@@ -172,7 +164,6 @@ class RuleBasedLLM:
             "reason": "未命中示例域规则",
         }
 
-    # ------------------------------------------------------------------ verify
     @staticmethod
     def _verify(user: str) -> dict:
         ctx = RuleBasedLLM._load(user)

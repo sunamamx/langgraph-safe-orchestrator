@@ -1,20 +1,9 @@
-"""Decision 契约：LLM 控制层的唯一输出格式 + 确定性校验。
+"""Decision 契约：模型控制层的唯一输出格式 + 确定性校验。
 
-一句话口径：**识别可以错，闸门不能错；闸门只认工具事实，不认模型说法。**
+这里只判断提议合不合法，不判断要不要执行；执行与否由 auth / risk / verify / hitl 判定。
 
-本模块只回答「这份提议合不合法」，不回答「要不要执行」——执行与否由
-``nodes/auth.py``（权限 scope）、``nodes/risk.py``（工具声明的 hitl / snapshot）、
-``nodes/verify.py``（意图-动作一致性）、``nodes/hitl.py``（确认卡）判定。
-
-校验层次：
-
-1. 结构：顶层未知字段拒绝（防止模型自创字段被下游误读）；
-2. 安全：``skip_hitl`` / ``skip_verify`` / ``force_write`` / ``auto_confirm`` 之类
-   字段**整条拒绝**（递归扫描，藏在 args 里也拒），不接受「善意忽略」；
-3. 枚举：``action`` / ``ambiguity`` / ``claims[].type`` 固定集合；
-4. 白名单：``tool.group`` 必须是注册表里存在的工具；
-5. 参数：键必须在工具槽位声明里（未知键拒绝），值按槽位 ``type / enum`` 归一；
-6. 追问：给了服务端重算的缺槽集合时，``ask.missing`` 只能问真缺的槽——不许问已经知道的。
+校验顺序：安全字段黑名单（递归扫，藏在 args 里也整条拒绝）→ 顶层未知字段 → 枚举 →
+工具白名单 → 参数槽位与类型归一 → ask.missing 只能问服务端重算出的真缺槽。
 """
 from __future__ import annotations
 
@@ -27,10 +16,10 @@ from ..registry import ToolRegistry, coerce_slot_value
 
 DECISION_VERSION = 1
 
-# ``action`` 枚举：tool=调一个工具 / ask=缺参追问 / reply=直接回答 / none=拿不准或闲聊
+# action 枚举：tool=调一个工具 / ask=缺参追问 / reply=直接回答 / none=拿不准或闲聊
 ACTIONS: tuple[str, ...] = ("tool", "ask", "reply", "none")
 
-# 歧义类型：只是模型的**声明**，供服务端融合置信度分级，不拥有裁决权
+# 歧义类型：只是模型的声明，供服务端融合置信度分级，不拥有裁决权
 AMBIGUITY_TYPES: tuple[str, ...] = (
     "none",               # 语义明确，无歧义
     "howto_question",     # 询问方法/规则/流程（如「怎么删除」）
@@ -69,9 +58,7 @@ _TOP_KEYS: tuple[str, ...] = (
     "reason",
 )
 
-# 契约的声明式副本（与 validate_decision 同步维护；additionalProperties=False
-# 就是「未知字段拒绝」的文档化表达）。真正执行的是 validate_decision()
-# （纯 Python，零依赖）。
+# 契约的声明式副本，与 validate_decision 同步维护；真正执行校验的是 validate_decision()。
 DECISION_SCHEMA: dict = {
     "type": "object",
     "additionalProperties": False,
@@ -129,7 +116,7 @@ def error_entry(code: str, path: str, message: str, fix_hint: str = "") -> dict:
 
 
 def validation_result(ok: bool, errors: list[dict] | None = None, normalized: dict | None = None) -> dict:
-    """ValidationResult：``{ok, errors[], normalized}``。"""
+    """校验结果：{ok, errors[], normalized}。"""
     return {"ok": bool(ok), "errors": list(errors or []), "normalized": dict(normalized or {})}
 
 
@@ -178,7 +165,7 @@ def extract_json_object(text: str) -> dict | None:
 
 
 def parse_decision(raw_text: str) -> tuple[dict | None, str]:
-    """解析模型输出 → ``(dict | None, 错误信息)``。"""
+    """解析模型输出 → (dict | None, 错误信息)。"""
     if not isinstance(raw_text, str) or not raw_text.strip():
         return None, "输出为空"
     try:
@@ -216,7 +203,7 @@ def _find_forbidden(obj: Any, path: str = "") -> list[dict]:
 
 
 def _validate_tool_block(tool_obj: Any, registry: ToolRegistry, errors: list[dict], path: str) -> dict:
-    """校验 ``tool`` 块，返回归一化后的 ``{group, args}``（有错时返回已能还原的部分）。"""
+    """校验 tool 块，返回归一化后的 {group, args}（有错时返回已能还原的部分）。"""
     if not isinstance(tool_obj, dict):
         errors.append(error_entry("BAD_TOOL", path, "tool 必须是对象 {group, args}"))
         return {}
@@ -278,7 +265,7 @@ def _validate_tool_block(tool_obj: Any, registry: ToolRegistry, errors: list[dic
 
 
 def _ask_group(obj: dict, registry: ToolRegistry) -> str:
-    """追问所属的工具组：``tool.group`` 优先，退回顶层 ``intent``（仅当它是已注册工具名）。"""
+    """追问所属的工具组：tool.group 优先，退回顶层 intent（仅当它是已注册工具名）。"""
     tool = obj.get("tool") if isinstance(obj.get("tool"), dict) else {}
     group = str(tool.get("group") or "").strip()
     if not group:
@@ -352,36 +339,29 @@ def validate_decision(
     registry: ToolRegistry,
     missing_slots: set[str] | None = None,
 ) -> dict:
-    """确定性校验一份 Decision 提议，返回 ``{ok, errors[], normalized}``。
+    """确定性校验一份 Decision 提议，返回 {ok, errors[], normalized}。
 
-    Args:
-        obj: 模型输出解析后的对象。
-        registry: 工具注册表（白名单与槽位口径的来源）。
-        missing_slots: 服务端重算的「真正缺失的必填槽位」集合；提供时用于校验
-            ``ask.missing`` 只能问真缺的槽。
+    missing_slots 是服务端重算出的「真正缺失的必填槽位」；提供时用来校验
+    ask.missing 只能问真缺的槽。
     """
     errors: list[dict] = []
     if not isinstance(obj, dict):
         return validation_result(False, [error_entry("INVALID_TYPE", "$", "Decision 必须是 JSON 对象")])
 
-    # 1. 安全字段黑名单（递归）
+    # 安全字段黑名单（递归）
     errors.extend(_find_forbidden(obj))
-    # 2. 顶层未知字段
     for key in obj:
         if key not in _TOP_KEYS:
             errors.append(
                 error_entry("UNKNOWN_FIELD", str(key), f"未知顶层字段 {key}", f"只允许：{list(_TOP_KEYS)}")
             )
-    # 3. version
     if "version" not in obj:
         errors.append(error_entry("MISSING_FIELD", "version", f"缺少 version（固定为 {DECISION_VERSION}）"))
     elif obj.get("version") != DECISION_VERSION:
         errors.append(error_entry("BAD_VERSION", "version", f"version 必须为 {DECISION_VERSION}"))
-    # 4. action
     action = obj.get("action")
     if action not in ACTIONS:
         errors.append(error_entry("BAD_ACTION", "action", f"action 必须是 {list(ACTIONS)} 之一"))
-    # 5. confidence
     confidence = 0.0
     if "confidence" in obj and obj.get("confidence") is not None:
         raw_conf = obj.get("confidence")
@@ -391,7 +371,6 @@ def validate_decision(
             errors.append(error_entry("BAD_CONFIDENCE", "confidence", "confidence 必须在 0~1 之间"))
         else:
             confidence = float(raw_conf)
-    # 6. ambiguity
     ambiguity = obj.get("ambiguity", "none")
     if ambiguity is None:
         ambiguity = "none"
@@ -400,13 +379,12 @@ def validate_decision(
             error_entry("BAD_AMBIGUITY", "ambiguity", f"ambiguity 必须是 {list(AMBIGUITY_TYPES)} 之一")
         )
         ambiguity = "unclear_intent"
-    # 7. intent / reason 文本长度
     for text_key, limit in (("intent", 64), ("reason", 200)):
         text_val = obj.get(text_key)
         if text_val is not None and (not isinstance(text_val, str) or len(text_val) > limit):
             errors.append(error_entry("BAD_TEXT", text_key, f"{text_key} 必须是不超过 {limit} 字的字符串"))
 
-    # 8. tool 块：action=tool 必填；其它 action 出现也要过同一套校验
+    # tool 块：action=tool 必填；其它 action 出现也要过同一套校验
     tool_obj = obj.get("tool")
     tool_block: dict = {}
     if action == "tool":
@@ -417,14 +395,12 @@ def validate_decision(
     elif tool_obj is not None:
         tool_block = _validate_tool_block(tool_obj, registry, errors, "tool")
 
-    # 9. ask 块：仅 action=ask 允许
     ask_block: dict | None = None
     if action == "ask":
         ask_block = _validate_ask_block(obj, obj.get("ask"), registry, errors, missing_slots)
     elif obj.get("ask") is not None:
         errors.append(error_entry("UNEXPECTED_ASK", "ask", "只有 action=ask 才允许 ask 字段"))
 
-    # 10. reply 块：仅 action=reply 允许且必须非空
     reply_text = ""
     if action == "reply":
         raw_reply = obj.get("reply")
@@ -437,7 +413,6 @@ def validate_decision(
     elif obj.get("reply") is not None:
         errors.append(error_entry("UNEXPECTED_REPLY", "reply", "只有 action=reply 才允许 reply 字段"))
 
-    # 11. claims
     claims: list[dict] = []
     raw_claims = obj.get("claims")
     if raw_claims is not None:

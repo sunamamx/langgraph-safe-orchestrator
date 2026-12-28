@@ -1,16 +1,7 @@
-"""执行前核验（Pre-Exec Verify）：用一次很短的模型调用核对「用户原话」与「即将执行的动作」是否一致。
+"""执行前核验的提示词与输出解析。
 
-LLM 被放权到「能自己选工具 + 填参数」之后，最危险的失败不是「不做」，而是「做错」——
-把求方法句当成真指令、把 A 的参数套到 B、把「降到 89」执行成「改成 189」。
-
-设计约束：
-
-1. **只做意图-动作一致性**：权限（auth）、风险分级（risk）、确认卡（hitl）各司其职，
-   这里不重复实现，免得两套判定漂移；
-2. **超时 / 异常 / 输出不可解析 = 放行（fail-open）**：核验是增量防线，不是安全闸门；
-   权限、HITL、幂等、撤销快照一步都没少，卡死在这里比漏判更糟；
-3. ``shadow`` 模式只记录不拦截（先看误报率再收紧）；``enforce`` 模式不通过转追问；
-4. 不通过时**优先追问而不是放弃**：待办上下文保留，用户回一句确认即可继续。
+只判意图-动作一致性：权限、风险分级、确认卡各有各的节点，这里不重复实现，免得两套判定漂移。
+拿不到可用的 consistent 布尔值时 parse_verdict 返回 None，调用方按放行处理。
 """
 from __future__ import annotations
 
@@ -44,7 +35,7 @@ def howto_like(text: str) -> bool:
 
 
 def parse_verdict(raw: str) -> dict | None:
-    """解析核验模型输出；拿不到可用的 ``consistent`` 布尔值时返回 None（调用方按放行处理）。"""
+    """解析核验模型输出；拿不到可用的 consistent 布尔值时返回 None。"""
     obj = extract_json_object(str(raw or ""))
     if not isinstance(obj, dict):
         return None

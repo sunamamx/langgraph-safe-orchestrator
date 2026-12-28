@@ -1,15 +1,8 @@
 """reply 节点：确定性回复拼装 + 写断言守卫。
 
-优先级：
-
-1. 权限拒绝 → 确定性拒绝话术；
-2. 确认卡取消 → 确定性取消话术；
-3. 工具结果 → **确定性回执**（不经过 LLM，物理上不可能被润色成「假成功」）：
-   写成功回执附撤销提示；读成功直接渲染工具给出的确定性 message/data；
-   失败给出「本次操作未生效」；
-4. 其余（LLM 直接回答 / 低置信兜底 / 无效决策兜底）：
-   若 Decision 声明了写类 claims 但本轮并没有成功的写工具结果，或用户在写指令轮
-   却收到了「已完成写操作 / 马上帮你改」的自由文本 → 写断言守卫拦截，替换为诚实话术。
+优先级：权限拒绝 → 确认卡取消 → 工具结果 → 模型回复或兜底话术。
+工具结果的回执直接用工具给的文本拼装，不经模型润色，所以不可能被改成「假成功」；
+走到模型文本这一层时，用写断言守卫拦掉「已完成 / 马上帮你改」这类没有事实依据的说法。
 """
 from __future__ import annotations
 
@@ -45,17 +38,17 @@ async def reply_node(state: GraphState, *, rt: Runtime) -> dict:
     }
     decision, group, tool = _decision_tool(state, rt)
 
-    # 1. 权限拒绝
+    # 权限拒绝
     if state.get("permission_denied"):
         label = tool.label if tool is not None else (group or "该操作")
         scope = (tool.scope if tool is not None and tool.scope else "-")
         return {"reply": DENIED_TMPL.format(label=label, scope=scope), "status": "denied"}
 
-    # 2. 确认卡取消
+    # 确认卡取消
     if state.get("status") == "cancelled":
         return {"reply": CANCELLED_TEXT, "status": "cancelled"}
 
-    # 3. 工具结果 → 确定性回执
+    # 工具结果 → 确定性回执
     tool_result = state.get("tool_result") or None
     if tool_result is not None and tool is not None:
         if tool_result.get("ok"):
@@ -73,7 +66,7 @@ async def reply_node(state: GraphState, *, rt: Runtime) -> dict:
         error = str(tool_result.get("error") or tool_result.get("message") or "未知错误")
         return {"reply": TOOL_ERROR_TMPL.format(label=tool.label, err=error), "status": "tool_error"}
 
-    # 4. LLM 回复 / 确定性兜底 + 写断言守卫
+    # 模型回复 / 确定性兜底 + 写断言守卫
     action = str(decision.get("action") or "none")
     status = str(state.get("status") or "")
     if action == "reply":

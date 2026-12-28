@@ -1,22 +1,13 @@
-"""多维置信度融合：服务端有效置信度（Effective Confidence）+ 分级。
+"""有效置信度融合与分级。
 
-**为什么不直接使用模型自报的浮点分**：不同模型的口头置信度普遍过度自信且不可
-标定。这里由 4 类**可观测信号**在服务端融合成有效置信度：
+模型自报的 confidence 普遍过度自信且不可标定，这里用可观测信号在服务端重算：
+模型自报分、歧义声明、可选的外部分类器信号（未接入时权重归零，不惩罚）、
+按注册表重算的缺槽数与读写归属。
 
-1. ``llm_conf``：Decision 里的 ``confidence``（裁剪到 [0, 1]）；
-2. ``ambiguity``：Decision 声明的歧义类型（只作声明，不拥有裁决权）；
-3. ``cls_label / cls_conf / cls_margin``：可选的外部意图分类器召回结果
-   （未接入或不可用时权重自动归零，不惩罚）；
-4. ``missing_required_count`` + ``is_write``：服务端按工具注册表重算的真实缺槽数
-   与读写归属（不认模型自述）。
+硬规则：求方法 / 身份闲聊强制 low；语义含糊最高 medium；写操作有缺槽最高 medium；
+写阈值高于只读，allows_tool 要求写操作必须 high。
 
-纯函数、零外部依赖、零 IO：便于离线单测与黄金集回放。
-
-硬规则（宁严勿松）：
-- 求方法 / 身份闲聊 → 强制 ``low``（只能走普通回复，不能进工具）；
-- ``missing_target / multi_candidate / unclear_intent`` → 最高 ``medium``；
-- 写操作有缺槽 → 最高 ``medium``（只能追问，不许直接判 high 执行）；
-- 写操作阈值高于只读（默认 0.85 vs 0.75），且 ``allows_tool`` 要求写操作必须 high。
+纯函数、零 IO，便于离线单测与黄金集回放。
 """
 from __future__ import annotations
 
@@ -67,7 +58,7 @@ def _merged_cfg(cfg: ConfidenceConfig | dict | None) -> dict:
 
 
 def thresholds(*, is_write: bool, cfg: ConfidenceConfig | dict | None = None) -> dict:
-    """读写分离的分级阈值（配置缺项按安全缺省补齐）。"""
+    """读写分离的分级阈值，配置缺项按安全缺省补齐。"""
     merged = _merged_cfg(cfg)
     if is_write:
         return {
@@ -92,9 +83,9 @@ def compute_effective_confidence(
     is_write: bool = False,
     cfg: ConfidenceConfig | dict | None = None,
 ) -> dict:
-    """融合有效置信度 → ``{score, tier, reasons, thresholds, ...}``。
+    """融合有效置信度 → {score, tier, reasons, thresholds, ...}。
 
-    确定性、可解释、可离线标定：同样的输入永远得到同样的分级与理由列表。
+    同样的输入永远得到同样的分级与理由列表，可离线标定。
     """
     merged = _merged_cfg(cfg)
 
@@ -105,7 +96,7 @@ def compute_effective_confidence(
     if amb not in ("none",) + _REPLY_AMBIGUITY + _VAGUE_AMBIGUITY:
         amb = "unclear_intent"
 
-    # ---- 1. 基础分：外部意图分类器有效才参与融合，未就绪时权重自动归零 ----
+    # 分类器有效才参与融合，未就绪时权重自动归零
     label = str(cls_label or "unknown").strip()
     conf = _clamp(cls_conf)
     cls_ready = label not in ("", "unknown", "oos") and conf > 0
@@ -137,7 +128,7 @@ def compute_effective_confidence(
         reasons.append("cls_unavailable")
     score = _clamp(score)
 
-    # ---- 2. 分级（读写分离阈值） ----
+    # 分级：读写分离阈值
     th = thresholds(is_write=is_write, cfg=merged)
     if amb in _REPLY_AMBIGUITY:
         tier = "low"
@@ -149,7 +140,7 @@ def compute_effective_confidence(
     else:
         tier = "low"
 
-    # ---- 3. 硬降级修正 ----
+    # 硬降级修正
     if amb in _VAGUE_AMBIGUITY and tier == "high":
         tier = "medium"
         reasons.append(f"ambiguity_cap:{amb}")
@@ -169,11 +160,10 @@ def compute_effective_confidence(
 
 
 def allows_tool(tier: str, *, is_write: bool) -> bool:
-    """二维决策矩阵：这个 tier 是否允许进入执行链路。
+    """这个 tier 是否允许进入执行链路。
 
-    - 只读：high 直通；medium 进核验后执行；low 只能追问 / 诚实回复；
-    - 写：只有 high 才允许进入执行（且后面仍有权限、核验、HITL、幂等）；
-      medium / low 一律不许静默发写请求。
+    只读：high / medium 放行，low 只能追问或诚实回复。
+    写：只有 high 放行，medium / low 一律不许静默发写请求。
     """
     level = str(tier or "low")
     if is_write:

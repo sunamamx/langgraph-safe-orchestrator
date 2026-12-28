@@ -1,9 +1,7 @@
-"""risk 节点：按工具声明（单一事实源）判定风险属性。
+"""risk 节点：按工具声明判定风险属性。
 
-- ``is_write``：是否写操作；
-- ``hitl_required``：是否需要人工确认卡（interrupt / resume）；
-- ``snapshot_required``：是否需要保存撤销快照（声明了 snapshot 且提供 undo_fn）；
-- ``audit_required``：所有执行都写只增审计（这里固定 True，保留开关位便于按工具关闭）。
+输出 is_write / hitl_required / snapshot_required / audit_required，全部取自注册表声明。
+audit_required 固定为 True，留一个按工具关闭的开关位。
 """
 from __future__ import annotations
 

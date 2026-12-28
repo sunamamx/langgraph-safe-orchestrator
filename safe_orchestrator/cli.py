@@ -1,13 +1,13 @@
 """交互式 CLI 演示。
 
-用法::
+用法：
 
     python -m safe_orchestrator.cli --role boss           # 交互模式（离线规则规划器）
     python -m safe_orchestrator.cli --role staff          # 员工角色（无删除权限，可观察越权拒绝）
     python -m safe_orchestrator.cli --demo                # 跑内置演示脚本
     python -m safe_orchestrator.cli --llm openai          # 接真实模型（需 ORCH_LLM_* 环境变量）
 
-对话中的特殊命令：``/undo`` 撤销上一次写操作，``/audit`` 查看最近审计，``/quit`` 退出。
+对话中的特殊命令：/undo 撤销上一次写操作，/audit 查看最近审计，/quit 退出。
 """
 from __future__ import annotations
 

@@ -1,10 +1,6 @@
-"""LLM 抽象：一个极简的 ``complete(system, user, purpose)`` 协议 + OpenAI 兼容实现。
+"""LLM 协议 complete(system, user, purpose) 与 OpenAI 兼容实现。
 
-``purpose`` 取值：
-- ``decide``：决策器调用（输出 Decision JSON）；
-- ``verify``：执行前核验器调用（输出核验 JSON）。
-
-测试与离线演示可以注入任意实现（见 ``demo/offline_llm.py`` 的规则规划器）。
+purpose 取 decide（输出 Decision JSON）或 verify（输出核验 JSON）。
 """
 from __future__ import annotations
 
@@ -21,7 +17,7 @@ class LLM(Protocol):
 class OpenAICompatibleLLM:
     """任何 OpenAI Chat Completions 兼容端点（OpenAI / DeepSeek / 通义 / vLLM / Ollama ...）。
 
-    环境变量：``ORCH_LLM_MODEL``（必填）、``ORCH_LLM_API_KEY``、``ORCH_LLM_BASE_URL``。
+    环境变量：ORCH_LLM_MODEL（必填）、ORCH_LLM_API_KEY、ORCH_LLM_BASE_URL。
     """
 
     def __init__(

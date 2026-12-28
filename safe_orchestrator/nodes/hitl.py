@@ -1,11 +1,7 @@
-"""hitl 节点：人工确认卡（LangGraph ``interrupt`` / ``Command(resume=...)``）。
+"""hitl 节点：人工确认卡（LangGraph interrupt / Command(resume=...)）。
 
-契约：
-- 确认卡 payload 必须写清「将执行什么、参数是什么、能不能撤销」；
-- 中断与恢复必须在同一 ``thread_id``（checkpointer 硬前提）；
-- 恢复值可以是 ``"确认"`` / ``"取消"``，也可以是 ``{"choice": "confirm"|"cancel"}``；
-  拿不准的恢复值一律按「取消」处理（fail-safe）；
-- 取消 → 清空 pending，不执行任何写。
+中断与恢复必须在同一 thread_id。恢复值可以是「确认」/「取消」或
+{"choice": "confirm"|"cancel"}，拿不准的一律按取消处理。取消时清空 pending，不执行任何写。
 """
 from __future__ import annotations
 
@@ -72,7 +68,7 @@ def render_confirm_prompt(payload: dict) -> str:
 
 
 def normalize_resume_choice(answer) -> str:
-    """把恢复值归一为 confirm / cancel（未知值按 cancel 处理，fail-safe）。"""
+    """把恢复值归一为 confirm / cancel，未知值按 cancel 处理。"""
     if isinstance(answer, bool):
         return RESUME_CONFIRM if answer else RESUME_CANCEL
     if isinstance(answer, dict):
@@ -104,7 +100,7 @@ async def hitl_node(state: GraphState, *, rt: Runtime) -> dict:
         "user_id": str(principal.get("user_id") or ""),
     }
     payload = build_confirm_payload(state, tool)
-    # 暂停执行，等待 Orchestrator 用 Command(resume=...) 恢复（同一 thread_id）
+    # 暂停执行，等 Orchestrator 用 Command(resume=...) 在同一 thread_id 上恢复
     answer = interrupt(payload)
     choice = normalize_resume_choice(answer)
     rt.audit.append(

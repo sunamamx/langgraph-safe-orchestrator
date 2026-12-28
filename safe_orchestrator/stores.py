@@ -1,7 +1,6 @@
-"""运行态存储：只增审计日志、幂等键、撤销快照。
+"""运行态存储：只增审计、幂等键、撤销快照。
 
-默认全部是线程安全的内存实现，方便离线运行与单测；生产环境按同样的接口
-替换为 PostgreSQL（审计/快照）与 Redis（幂等）即可，编排层代码不用改。
+默认是线程安全的内存实现；生产按同样接口换成 PostgreSQL（审计 / 快照）和 Redis（幂等）即可。
 """
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ from typing import Any
 
 
 class AuditStore:
-    """只增审计日志：``append`` 之后不可修改，``entries`` 返回深拷贝。"""
+    """只增审计日志：append 之后不可修改，entries 返回深拷贝。"""
 
     def __init__(self) -> None:
         self._entries: list[dict[str, Any]] = []
@@ -77,9 +76,9 @@ class IdempotencyStore:
 
 
 class SnapshotStore:
-    """撤销快照：保存写操作成功后返回的 ``undo_token``，供 ``/undo`` 回滚。
+    """撤销快照：保存写操作成功后返回的 undo_token，供 /undo 回滚。
 
-    每条记录有 ``undone`` 标记；``latest_for_thread`` 返回该会话最近一条**未撤销**的快照。
+    latest_for_thread 返回该会话最近一条未撤销的快照。
     """
 
     def __init__(self) -> None:

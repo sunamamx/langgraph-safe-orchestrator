@@ -1,17 +1,8 @@
-"""decide 节点：LLM-First 决策 + 契约校验 + 纠错重试 + 服务端缺槽重算 + 置信度门控。
+"""decide 节点：模型决策 + 契约校验 + 纠错重试 + 服务端缺槽重算 + 置信度门控。
 
-流程：
-
-1. 把「用户原话 + 身份 + 上一轮未完成事项（pending） + 工具目录」组成 JSON 交给模型，
-   要求输出一个 Decision JSON；
-2. ``contract.decision.parse_decision`` / ``validate_decision`` 做确定性校验；
-   不合法就带错误清单让模型纠正（``config.max_corrections``），仍不合法则降级为诚实回复；
-3. **服务端重算**：把 pending 槽位合并进本轮 args，按注册表重算真正缺失的必填槽——
-   模型说「齐了」不算数；缺槽强制转追问，并保留 pending 供下一轮续接；
-4. **置信度门控**：融合模型自报置信度、歧义声明、可选分类器信号、读写归属与缺槽数；
-   - 只读：high / medium 放行（后面仍有权限、核验）；
-   - 写操作：只有 high 放行（后面还有权限、核验、HITL、幂等）；medium 转确认式追问；
-   - low 或求方法 / 闲聊类歧义：转诚实回复，不执行工具。
+模型输出先过 validate_decision，不合法就带错误清单让它纠正（config.max_corrections 次），
+仍不合法则降级为诚实回复。缺槽按注册表重算，模型说「齐了」不算数；置信度分级见
+contract/confidence.py，写操作只有 high 放行。
 """
 from __future__ import annotations
 
@@ -61,7 +52,7 @@ Decision 结构：
 async def _call_llm(
     llm: Any, *, system: str, user: str, purpose: str, timeout: float
 ) -> tuple[str | None, str]:
-    """统一对外调用：超时 / 异常不抛出，返回 ``(raw | None, 错误类型)``。"""
+    """统一对外调用：超时 / 异常不抛出，返回 (raw | None, 错误类型)。"""
     try:
         raw = await asyncio.wait_for(llm.complete(system=system, user=user, purpose=purpose), timeout=timeout)
         return str(raw or ""), ""
@@ -73,7 +64,7 @@ async def _call_llm(
 
 
 def _group_of(decision: dict, registry) -> str:
-    """决策指向的工具名：``tool.group`` 优先，追问场景退回顶层 ``intent``。"""
+    """决策指向的工具名：tool.group 优先，追问场景退回顶层 intent。"""
     tool = decision.get("tool") if isinstance(decision.get("tool"), dict) else {}
     group = str(tool.get("group") or "").strip()
     if not group:
@@ -138,7 +129,7 @@ async def decide_node(state: GraphState, *, rt: Runtime) -> dict:
     }
     user_prompt = json.dumps(payload, ensure_ascii=False, indent=2)
 
-    # ---- 1. 调模型 + 契约校验 + 纠错重试 ----
+    # 调模型 + 契约校验 + 纠错重试
     raw, llm_err = await _call_llm(
         rt.llm, system=DECIDE_SYSTEM_PROMPT, user=user_prompt, purpose="decide", timeout=cfg.decide_timeout_s
     )
@@ -184,7 +175,7 @@ async def decide_node(state: GraphState, *, rt: Runtime) -> dict:
             timeout=cfg.decide_timeout_s,
         )
 
-    # ---- 2. 始终拿不到合法 Decision：诚实兜底（不信任、不执行） ----
+    # 始终拿不到合法 Decision：诚实兜底，不信任也不执行
     if normalized is None:
         meta = {
             "status": "invalid_decision",
@@ -218,7 +209,7 @@ async def decide_node(state: GraphState, *, rt: Runtime) -> dict:
             "status": "invalid_decision",
         }
 
-    # ---- 3. 服务端重算缺槽 + 置信度门控 ----
+    # 服务端重算缺槽 + 置信度门控
     decision = normalized
     action = str(decision.get("action") or "none")
     effective_action = "reply"
@@ -257,7 +248,7 @@ async def decide_node(state: GraphState, *, rt: Runtime) -> dict:
             )
             tier = str(effective.get("tier") or "low")
             if missing:
-                # 闸门只认工具事实：服务端重算缺槽 → 强制追问（话术优先用模型的，但缺哪些槽由服务端定）
+                # 缺哪些槽由服务端重算决定；模型给的话术只在 action=ask 时借用
                 model_question = ""
                 if action == "ask":
                     model_question = str((decision.get("ask") or {}).get("question") or "").strip()
@@ -272,7 +263,7 @@ async def decide_node(state: GraphState, *, rt: Runtime) -> dict:
                 next_pending_group, next_pending_slots = group, merged
                 status_tag = "tool"
             elif is_write and tier == "medium":
-                # 写操作 medium：不静默执行，转确认式追问，保留 pending 等用户确认
+                # 写操作 medium 不静默执行：转确认式追问，保留 pending 等用户确认
                 effective_action = "clarify"
                 clarify_question = _confirm_question(tool, merged)
                 next_pending_group, next_pending_slots = group, merged

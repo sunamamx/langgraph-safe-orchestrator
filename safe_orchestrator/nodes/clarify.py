@@ -1,7 +1,6 @@
-"""clarify 节点：输出追问话术（缺槽 / 低置信确认 / 核验不通过）。
+"""clarify 节点：输出追问话术。
 
-追问不改写 pending：``decide`` / ``verify`` 节点已经把 ``pending_group / pending_slots``
-放进 state，下一轮 ``decide`` 会自动合并它们。
+不改写 pending：decide / verify 已经把 pending_group / pending_slots 放进 state。
 """
 from __future__ import annotations
 

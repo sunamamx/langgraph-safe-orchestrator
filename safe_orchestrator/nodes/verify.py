@@ -1,14 +1,8 @@
-"""verify 节点：执行前意图-动作对齐核验。
+"""verify 节点：执行前核对「用户原话」与「即将执行的动作 + 参数」是否一致。
 
-调用一次很短模型请求核对「用户原话」与「即将执行的动作 + 参数」是否一致，并做服务端
-schema 复核（重算缺槽）。行为：
-
-- ``config.verify_mode == "off"``：跳过；
-- 只读工具且 ``verify_writes_only=True``：跳过；
-- 超时 / 异常 / 输出不可解析：**放行**（fail-open，记日志）；
-- 不一致且 ``verify_mode == "enforce"``：``blocked=True`` → 条件边转 clarify
-  （保留 pending，不执行；用户确认后可继续）；
-- ``verify_mode == "shadow"``：只记录不拦截。
+超时、异常、输出不可解析一律放行：核验是增量防线，卡死在这里比漏判更糟，
+权限、确认卡、幂等一步都没少。enforce 模式不通过转追问并保留 pending，shadow 只记录。
+模型说一致但按工具事实缺必填槽时仍然拦截。
 """
 from __future__ import annotations
 
@@ -88,7 +82,7 @@ async def verify_node(state: GraphState, *, rt: Runtime) -> dict:
             if not parsed["consistent"] and cfg.verify_mode == "enforce":
                 verdict["blocked"] = True
 
-    # 服务端复核：模型说一致，但工具事实缺必填槽 → 仍然拦截（只认工具事实）
+    # 服务端复核：模型说一致，但工具事实缺必填槽 → 仍然拦截
     missing = tool.missing_required(args)
     if missing:
         verdict["blocked"] = True
