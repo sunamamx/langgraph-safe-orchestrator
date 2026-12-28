@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "langgraph-safe-orchestrator"
+version = "0.1.0"
+description = "Safety-first LangGraph orchestration template: Decision contract, confidence gating, pre-exec verification, HITL approval, idempotency, undo snapshots and append-only audit."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["langgraph", "agent", "orchestration", "guardrails", "hitl", "llm"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "langgraph>=1.0",
+]
+
+[project.optional-dependencies]
+openai = ["openai>=1.40"]
+
+[project.scripts]
+safe-orchestrator = "safe_orchestrator.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["safe_orchestrator*"]
