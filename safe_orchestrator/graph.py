@@ -17,7 +17,6 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass, field
-from functools import partial
 from typing import Any
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -87,17 +86,32 @@ def _matches_choice(text: str, words: frozenset[str]) -> bool:
     return False
 
 
+def _bind_node(fn, rt: Runtime):
+    """把共享运行时 ``rt`` 绑定成单参数异步节点。
+
+    刻意不用 ``functools.partial``：Python 3.11 及以下的 ``inspect.iscoroutinefunction``
+    不识别 partial 包装的异步函数，LangGraph（1.x）会把它当同步函数调度，导致节点里的
+    ``interrupt()`` 拿不到 runnable 上下文（``Called get_config outside of a runnable context``）。
+    """
+
+    async def node(state: GraphState) -> dict:
+        return await fn(state, rt=rt)
+
+    node.__name__ = getattr(fn, "__name__", "node")
+    return node
+
+
 def build_graph(rt: Runtime, *, checkpointer=None):
-    """装配并编译 LangGraph 状态图。节点通过 ``partial`` 注入共享运行时 ``rt``。"""
+    """装配并编译 LangGraph 状态图。节点通过 ``_bind_node`` 注入共享运行时 ``rt``。"""
     graph = StateGraph(GraphState)
-    graph.add_node("decide", partial(decide_node, rt=rt))
-    graph.add_node("auth", partial(auth_node, rt=rt))
-    graph.add_node("risk", partial(risk_node, rt=rt))
-    graph.add_node("verify", partial(verify_node, rt=rt))
-    graph.add_node("hitl", partial(hitl_node, rt=rt))
-    graph.add_node("execute", partial(execute_node, rt=rt))
-    graph.add_node("clarify", partial(clarify_node, rt=rt))
-    graph.add_node("reply", partial(reply_node, rt=rt))
+    graph.add_node("decide", _bind_node(decide_node, rt))
+    graph.add_node("auth", _bind_node(auth_node, rt))
+    graph.add_node("risk", _bind_node(risk_node, rt))
+    graph.add_node("verify", _bind_node(verify_node, rt))
+    graph.add_node("hitl", _bind_node(hitl_node, rt))
+    graph.add_node("execute", _bind_node(execute_node, rt))
+    graph.add_node("clarify", _bind_node(clarify_node, rt))
+    graph.add_node("reply", _bind_node(reply_node, rt))
 
     graph.add_edge(START, "decide")
     graph.add_conditional_edges(
